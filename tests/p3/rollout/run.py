@@ -350,7 +350,10 @@ async def exercise(root, gateway, mode, full, stack, faults=False):
                     if job.due():
                         await heartbeat()
                         prior = job.phase
+                        measured = job.stage
                         job.tick()
+                        if prior != job.phase or job.outcome != "running":
+                            print(mode, "gate", prior, job.outcome, json.dumps(measured.diagnostics()), flush=True)
                         if time.monotonic() >= report:
                             print(mode, "phase", prior, "total", index, "candidate/min", count, flush=True)
                             report += 60
@@ -406,6 +409,7 @@ async def exercise(root, gateway, mode, full, stack, faults=False):
             if job.outcome != "running":
                 break
         assert job.outcome == "rolled_back", job.outcome
+        assert job.stage.diagnostics()["reason"] == "readiness_failed"
         assert (await sample())[0] == "a"
         assert original == tree_digest(root / "a/release/app")
         assert original_env == environment_digest(root / "a/release/venv")

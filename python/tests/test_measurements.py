@@ -55,7 +55,11 @@ class MeasurementTest(unittest.TestCase):
             self.promotion.outcome = "rolled_back"
 
         self.promotion.tick.side_effect = rollback
-        self.assertEqual(self.run_deploy(stream), {"outcome": "rolled_back"})
+        self.promotion.phase = 1
+        self.promotion.stage.diagnostics = Mock(return_value={"reason": "readiness_failed"})
+        self.assertEqual(self.run_deploy(stream), {
+            "outcome": "rolled_back", "phase": 1, "gate": {"reason": "readiness_failed"},
+        })
         self.promotion.tick.assert_called_once_with()
 
     def test_eof_stops_a_due_decision(self):

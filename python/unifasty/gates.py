@@ -57,7 +57,7 @@ class _Samples:
     @cached_property
     def summary(self) -> Window | None:
         count = len(self.latencies)
-        if self.invalid or count < _WINDOW_MIN_REQUESTS:
+        if self.invalid or not count:
             return None
         # 最近傍順位法で 95 パーセンタイルを取る。
         rank = (95 * count + 99) // 100
@@ -82,6 +82,9 @@ class Stage:
         self._clock_invalid = False
         self._windows: dict[int, _Samples] = {}
         self._count = 0
+        self._last_decision: Literal["wait", "advance", "rollback", "blocked"] | None = None
+        self._decision_reason: str | None = None
+        self._decision_windows: tuple[tuple[int, _Samples | None], ...] = ()
 
     def record(self, now: float, latency_ms: float, failed: bool) -> None:
         """Record a completed ordinary request in monotonic time order."""
@@ -105,18 +108,21 @@ class Stage:
         """Evaluate the stage; ready includes mandatory checks, eligible is for the fallback."""
         elapsed = self._elapsed(now)
         fallback = "rollback" if eligible else "blocked"
+        minute = int(elapsed // _WINDOW_SECONDS) if elapsed is not None else 0
+        self._decision_windows = tuple(
+            (index, self._windows.get(index)) for index in range(max(0, minute - 2), minute)
+        )
         if not ready:
-            return fallback
+            return self._decision(fallback, "readiness_failed")
         if elapsed is None:
-            return "wait"
+            return self._decision("wait", "clock_invalid")
         if elapsed > _DEADLINE_SECONDS:
-            return fallback
+            return self._decision(fallback, "deadline_reached")
 
-        minute = int(elapsed // _WINDOW_SECONDS)
         previous = self._degraded(minute - 2)
         recent = self._degraded(minute - 1)
         if previous is True and recent is True:
-            return fallback
+            return self._decision(fallback, "consecutive_degradation")
         minimum = _OBSERVATION_SECONDS if self.observing else _CANARY_SECONDS
         if (
             elapsed >= minimum
@@ -124,8 +130,39 @@ class Stage:
             and previous is False
             and recent is False
         ):
-            return "advance"
-        return fallback if elapsed == _DEADLINE_SECONDS else "wait"
+            return self._decision("advance", "passed")
+        if elapsed == _DEADLINE_SECONDS:
+            return self._decision(fallback, "deadline_reached")
+        if previous is None or recent is None or self._count < _STAGE_MIN_REQUESTS:
+            return self._decision("wait", "insufficient_samples")
+        if previous or recent:
+            return self._decision("wait", "degraded_window")
+        return self._decision("wait", "minimum_duration")
+
+    def diagnostics(self) -> dict[str, object]:
+        """Return the last decision and aggregate measurements for its closed windows."""
+        windows = []
+        for minute, samples in self._decision_windows:
+            summary = samples.summary if samples is not None else None
+            count = summary.count if summary is not None else None
+            if samples is None:
+                count = 0
+            windows.append(
+                {
+                    "minute": minute,
+                    "count": count,
+                    "p95_ms": summary.p95_ms if summary is not None else None,
+                    "error_rate": summary.error_rate if summary is not None else None,
+                }
+            )
+        return {"decision": self._last_decision, "reason": self._decision_reason, "windows": windows}
+
+    def _decision(
+        self, decision: Literal["wait", "advance", "rollback", "blocked"], reason: str
+    ) -> Literal["wait", "advance", "rollback", "blocked"]:
+        self._last_decision = decision
+        self._decision_reason = reason
+        return decision
 
     def _elapsed(self, now: float) -> float | None:
         elapsed = now - self.started
@@ -141,7 +178,7 @@ class Stage:
         if samples is None or self.baseline.count < _WINDOW_MIN_REQUESTS:
             return None
         window = samples.summary
-        if window is None:
+        if window is None or window.count < _WINDOW_MIN_REQUESTS:
             return None
         return (
             Fraction(str(window.error_rate)) > Fraction(str(self.baseline.error_rate)) + Fraction(1, 100)

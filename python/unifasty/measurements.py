@@ -131,9 +131,11 @@ def _run_deploy(control, public_key, candidate, expected, pipe):
         if promotion is not None and promotion.due():
             if pipe.closed():
                 return {"outcome": "input_closed"}
+            phase = promotion.phase
             promotion.tick()
             if promotion.outcome != "running":
-                return {"outcome": promotion.outcome}
+                return {"outcome": promotion.outcome, "phase": phase,
+                        "gate": None if promotion.outcome == "blocked" else promotion.stage.diagnostics()}
 
 
 def run_deploy(control, public_key, candidate, expected):

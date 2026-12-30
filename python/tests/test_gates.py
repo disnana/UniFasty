@@ -1,3 +1,4 @@
+import json
 import unittest
 from unittest.mock import patch
 
@@ -14,6 +15,28 @@ def record(stage, minute, count=200, failures=0, latency_ms=10, slowest=0):
 
 
 class GateTest(unittest.TestCase):
+    def test_diagnostics_only_include_completed_windows(self):
+        stage = Stage(5, 0, BASELINE)
+        self.assertEqual(stage.diagnostics(), {"decision": None, "reason": None, "windows": []})
+        record(stage, 0, count=199, failures=19, latency_ms=15)
+        stage.record(60, 100, True)
+        self.assertEqual(stage.decide(60), "wait")
+        diagnostics = stage.diagnostics()
+        self.assertEqual(json.loads(json.dumps(diagnostics)), diagnostics)
+        self.assertEqual(
+            diagnostics,
+            {
+                "decision": "wait",
+                "reason": "insufficient_samples",
+                "windows": [{"minute": 0, "count": 199, "p95_ms": 15, "error_rate": 19 / 199}],
+            },
+        )
+        self.assertEqual(stage.decide(120), "wait")
+        self.assertEqual(
+            stage.diagnostics()["windows"][1],
+            {"minute": 1, "count": 1, "p95_ms": 100, "error_rate": 1.0},
+        )
+
     def test_each_canary_weight_requires_five_minutes(self):
         for percent in (5, 25, 100):
             with self.subTest(percent=percent):
@@ -28,6 +51,7 @@ class GateTest(unittest.TestCase):
         for minute in range(5):
             record(stage, minute, failures=20, latency_ms=15, slowest=10)
         self.assertEqual(stage.decide(300), "advance")
+        self.assertEqual(stage.diagnostics()["reason"], "passed")
 
     def test_backout_requires_two_consecutive_degraded_windows(self):
         for sample in ({"failures": 21}, {"slowest": 11}):
@@ -41,6 +65,10 @@ class GateTest(unittest.TestCase):
                 record(stage, 3, **sample)
                 self.assertEqual(stage.decide(240), "rollback")
                 self.assertEqual(stage.decide(240, eligible=False), "blocked")
+                diagnostics = stage.diagnostics()
+                self.assertEqual(diagnostics["decision"], "blocked")
+                self.assertEqual(diagnostics["reason"], "consecutive_degradation")
+                self.assertEqual([window["minute"] for window in diagnostics["windows"]], [2, 3])
 
     def test_a_degraded_window_holds_promotion(self):
         stage = Stage(5, 0, BASELINE)
@@ -71,6 +99,7 @@ class GateTest(unittest.TestCase):
         self.assertEqual(stage.decide(1799), "wait")
         self.assertEqual(stage.decide(1800), "rollback")
         self.assertEqual(stage.decide(1800, eligible=False), "blocked")
+        self.assertEqual(stage.diagnostics()["reason"], "deadline_reached")
 
     def test_missing_window_and_short_baseline(self):
         for baseline in (BASELINE, Window(199, 0, 10)):
@@ -94,6 +123,7 @@ class GateTest(unittest.TestCase):
         stage = Stage(100, 0, BASELINE, observing=True)
         self.assertEqual(stage.decide(0, ready=False), "rollback")
         self.assertEqual(stage.decide(0, ready=False, eligible=False), "blocked")
+        self.assertEqual(stage.diagnostics()["reason"], "readiness_failed")
 
     def test_clock_regression_freezes_promotion(self):
         stage = Stage(25, 0, BASELINE)
@@ -110,6 +140,10 @@ class GateTest(unittest.TestCase):
                 record(stage, minute)
             record(stage, 4, 211)
             self.assertEqual(stage.decide(300), "wait")
+            self.assertEqual(
+                stage.diagnostics()["windows"][1],
+                {"minute": 4, "count": None, "p95_ms": None, "error_rate": None},
+            )
             record(stage, 5)
             record(stage, 6)
             self.assertEqual(stage.decide(420), "advance")
