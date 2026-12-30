@@ -121,11 +121,17 @@ def _status(root: Path) -> dict:
 
 
 def main(argv: list[str] | None = None) -> int:
+    from .rollout import ACTIONS, main as rollout_main
+    argv = sys.argv[1:] if argv is None else argv
+    if argv and argv[0] in ACTIONS:
+        return rollout_main(argv)
     parser = argparse.ArgumentParser(prog="python -m unifasty")
     commands = parser.add_subparsers(dest="command", required=True)
+    for action in ACTIONS:
+        commands.add_parser(action, help="P3 のローカル更新制御")
     check = commands.add_parser("check", help="信頼済みのローカル設定を検証する")
     check.add_argument("reference", metavar="module:config")
-    check.add_argument("--managed", action="store_true", help="P2 の管理モードとして検証する")
+    check.add_argument("--managed", action="store_true", help="管理モードとして検証する")
     check.add_argument("--json", action="store_true", required=True)
     status = commands.add_parser("status", help="最後に保存された管理状態を読み取る")
     status.add_argument("--root", type=Path, required=True)
