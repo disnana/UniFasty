@@ -229,6 +229,11 @@ Interrupt(sys.argv[1]).publish(2, "b", 5)
     job.tick()
     assert job.outcome == "blocked" and ctrl.inspect()["fallback"] is None
     assert ctrl.inspect()["revision"] == 7
+    restart.kill()
+    restart.wait(timeout=10)
+    (ctrl.root / "routing.json").rename(ctrl.root / "missing-snapshot")
+    assert sp.run(entry.args, timeout=10, stderr=sp.DEVNULL).returncode != 0
+    assert not (ctrl.root / "routing.json").exists()
     print("PASS CLI EOF, lease expiry, ACK loss, gateway restart, reconciliation, revocations")
 
 

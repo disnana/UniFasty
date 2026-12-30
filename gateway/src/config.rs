@@ -101,9 +101,10 @@ impl Config {
                     || ["rates", "rules"]
                         .iter()
                         .any(|key| !value[key].as_array().unwrap().is_empty())))
-            || !managed && value["databases"]
-                .as_object()
-                .is_some_and(|db| !db.is_empty())
+            || !managed
+                && value["databases"]
+                    .as_object()
+                    .is_some_and(|db| !db.is_empty())
             || value["audit"]["required"].as_bool() == Some(true)
             || value["audit"].get("fasty_safety_baseline").is_some()
         {

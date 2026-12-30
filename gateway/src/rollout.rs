@@ -286,7 +286,7 @@ impl Control {
         }
         let writer =
             writer_lock(&root.join("routing.lock")).map_err(|_| "rollout_writer_unavailable")?;
-        let snapshot = load(&root.join("routing.json")).map_err(|_| "rollout_snapshot_invalid")?;
+        let snapshot = restore(root).map_err(|_| "rollout_snapshot_invalid")?;
         let path = root.join("control.sock");
         match path.symlink_metadata() {
             Ok(metadata) if metadata.file_type().is_socket() && metadata.uid() == uid => {
@@ -428,14 +428,23 @@ fn writer_lock(path: &Path) -> io::Result<File> {
     Ok(lock)
 }
 
-fn load(path: &Path) -> io::Result<Snapshot> {
+fn restore(root: &Path) -> io::Result<Snapshot> {
+    let path = root.join("routing.json");
+    let initial = json!({"payload": null, "digest": ZERO_DIGEST});
     let file = match OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
+        .open(&path)
     {
         Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Snapshot::initial()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            // 台帳のある既存環境を、経路のない初回起動と混同しない。
+            if root.join("ledger.sqlite3").try_exists()? {
+                return Err(error);
+            }
+            store(root, &initial).map_err(|_| io::ErrorKind::Other)?;
+            return Ok(Snapshot::initial());
+        }
         Err(error) => return Err(error),
     };
     let invalid = || io::Error::from(io::ErrorKind::InvalidData);
@@ -448,6 +457,11 @@ fn load(path: &Path) -> io::Result<Snapshot> {
         return Err(invalid());
     }
     let stored = parse_json(&bytes).map_err(|_| invalid())?;
+    // rename 後、親ディレクトリの同期前に停止した場合も、ACK の前に永続化する。
+    File::open(root)?.sync_all()?;
+    if stored == initial {
+        return Ok(Snapshot::initial());
+    }
     let snapshot = Snapshot::parse(&stored["payload"]).ok_or_else(invalid)?;
     if stored.as_object().map_or(0, |value| value.len()) != 2 || stored["digest"] != snapshot.digest
     {
