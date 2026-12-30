@@ -234,6 +234,14 @@ class SQLite:
 
     def status(self) -> dict[str, str | int | bool]:
         with self._lock:
+            file_changed = False
+            if self._identity is not None and not self._closed:
+                try:
+                    file_changed = _identity(self.path) != self._identity
+                except (OSError, ValueError, RuntimeError):
+                    file_changed = True
+                if file_changed:
+                    self._failed = True
             state = "closed" if self._closed else "unavailable" if self._identity is None or self._failed else "ready"
             return {
                 "name": self.name,
@@ -244,7 +252,7 @@ class SQLite:
                 "refused": self._refused,
                 "busy": self._busy,
                 "busy_operation_ms": self._busy_operation_ms,
-                "retirable": self._active == 0,
+                "retirable": self._active == 0 and not file_changed,
             }
 
     def close(self):

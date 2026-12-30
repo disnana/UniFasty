@@ -97,8 +97,10 @@ class SQLiteTests(unittest.TestCase):
         old = adapter(self.path)
         old.start()
         identity = old.identity
-        old.close()
         self.path.rename(self.root / "archived.db")
+        self.assertEqual(old.status()["state"], "unavailable")
+        self.assertFalse(old.status()["retirable"])
+        old.close()
         with self.assertRaises(FileNotFoundError):
             adapter(self.path).start(expected_identity=identity)
         self.assertFalse(self.path.exists())
@@ -106,6 +108,30 @@ class SQLiteTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             adapter(self.path).start(expected_identity=identity)
         self.assertEqual(self.path.stat().st_size, 0)
+
+    @unittest.skipIf(sys.platform == "win32", "Linux の開いたファイル名の差し替えを検証する")
+    def test_status_refuses_replaced_file_during_active_connection(self):
+        old = adapter(self.path)
+        old.start()
+        replacement = self.root / "replacement.db"
+        with closing(sqlite3.connect(replacement)) as connection:
+            connection.execute("CREATE TABLE items (id INTEGER PRIMARY KEY)")
+            connection.commit()
+
+        with closing(old.connect()):
+            self.assertEqual(old.status()["state"], "ready")
+            replacement.replace(self.path)
+            new = adapter(self.path)
+            new.start()
+            self.assertNotEqual(new.identity.inode, old.identity.inode)
+            self.assertEqual(new.status()["state"], "ready")
+            replaced = old.status()
+            self.assertEqual(replaced["state"], "unavailable")
+            self.assertEqual(replaced["active"], 1)
+            self.assertFalse(replaced["retirable"])
+
+        self.assertEqual(old.status()["active"], 0)
+        self.assertFalse(old.status()["retirable"])
 
     def test_budget_and_deadline(self):
         db = adapter(self.path, busy_timeout_ms=3000)
