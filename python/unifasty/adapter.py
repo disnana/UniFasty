@@ -5,9 +5,12 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import json
+from contextlib import suppress
 from dataclasses import asdict, dataclass
 
 from uvicorn._types import ASGI3Application, ASGIReceiveCallable, ASGISendCallable, Scope
+
+from .db import DBRegistry, DatabaseLifecycleError
 
 INTERNAL_PREFIX = b"x-unifasty-"
 RESERVED_PATH = "/__unifasty"
@@ -100,6 +103,7 @@ class WorkerAdapter:
         app: ASGI3Application,
         identity: WorkerIdentity,
         config: dict,
+        databases: DBRegistry | None = None,
     ) -> None:
         self.app = app
         self.identity = identity
@@ -108,6 +112,7 @@ class WorkerAdapter:
         self.active_asgi = 0
         self.active_long_lived = 0
         self.probing = False
+        self.databases = databases if databases is not None else DBRegistry(config)
         self.normal_limit = config["limits"]["in_flight_per_worker"]
         self.long_lived_limit = config["limits"]["long_lived_per_worker"]
         self.routes = sorted(
@@ -132,7 +137,7 @@ class WorkerAdapter:
             "lifespan_started": self.lifespan_started,
             "ready": self.ready,
             "active_asgi": self.active_asgi,
-            "databases": [],
+            "databases": self.databases.status(),
         }
 
     async def _serve_probe(self, scope: Scope, send: ASGISendCallable) -> None:
@@ -167,8 +172,14 @@ class WorkerAdapter:
         self, scope: Scope, receive: ASGIReceiveCallable, send: ASGISendCallable
     ) -> None:
         async with asyncio.timeout(STARTUP_TIMEOUT) as deadline:
+            startup = None
+
             async def observe_receive():
-                message = await receive()
+                nonlocal startup
+                if startup is None:
+                    message = await receive()
+                else:
+                    message, startup = startup, None
                 if message["type"] == "lifespan.shutdown":
                     self.ready = False
                     deadline.reschedule(asyncio.get_running_loop().time() + SHUTDOWN_TIMEOUT)
@@ -176,6 +187,12 @@ class WorkerAdapter:
 
             async def observe_send(message):
                 event = message["type"]
+                if event in ("lifespan.startup.failed", "lifespan.shutdown.failed", "lifespan.shutdown.complete"):
+                    try:
+                        await self.databases.close()
+                    except DatabaseLifecycleError:
+                        if event == "lifespan.shutdown.complete":
+                            event = "lifespan.shutdown.failed"
                 if event in ("lifespan.startup.failed", "lifespan.shutdown.failed"):
                     await send({"type": event})
                 else:
@@ -186,10 +203,27 @@ class WorkerAdapter:
                     deadline.reschedule(None)
 
             try:
-                await self.app(scope, observe_receive, observe_send)
+                if self.databases:
+                    startup = await receive()
+                    if startup["type"] != "lifespan.startup":
+                        raise ValueError("invalid lifespan event")
+                    try:
+                        await self.databases.start()
+                    except DatabaseLifecycleError:
+                        await send({"type": "lifespan.startup.failed"})
+                        return
+                    scope.setdefault("state", {})["unifasty_db"] = self.databases
+                try:
+                    await self.app(scope, observe_receive, observe_send)
+                except Exception:
+                    with suppress(DatabaseLifecycleError, TimeoutError):
+                        await self.databases.close()
+                    raise
+                await self.databases.close()
             finally:
                 self.ready = False
                 self.lifespan_started = False
+                self.databases.request_close()
 
     async def __call__(
         self, scope: Scope, receive: ASGIReceiveCallable, send: ASGISendCallable

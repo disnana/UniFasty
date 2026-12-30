@@ -74,3 +74,7 @@ PostgreSQL では UniFasty 管理下の中継が実際に通信経路に入る�
 ## スキーマ変更
 
 列追加など旧版が読める拡張 → 両版で読み書き可能なコード → 検証付き backfill → 読取切替 → 旧世代・復帰期間・非同期消費者の終了確認 → 削除を別配備にする。各段階で A が B の書込みを読めることも試す。非互換な変更は保守手順へ回し、アプリの rollback から DB の復元や逆 migration を起動しない。
+
+## P3 実装の範囲
+
+Python の DB registry は選択した接続のライフサイクルと予算を扱い、PostgreSQL の PgBouncer、SQLite、ScyllaDB を個別に実装する。更新 plan は新旧の宣言、現行 DB revision と二世代の予算を照合する。[ADR-008](../adr/008-p3-local-rollout.md) の構成は上図の OTP から DB への統合を完了したことを意味しない。各 DB の実環境での受入条件は [実装計画](implementation-plan.md) に残る。

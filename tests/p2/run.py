@@ -149,7 +149,7 @@ def exhaust_restart_budget(units, pid, latest_status, cli_status, get, audit):
 
     for _ in range(5):
         assert previous["pid"] == pid(0) > 0
-        ctl("kill", "--signal=SIGKILL", units[0])
+        ctl("kill", "--kill-whom=main", "--signal=SIGKILL", units[0])
         status = wait(after_kill, "failed slot reconciled with its observed restart budget", 25)
         current = status["workers"][0]
         if current["state"] == "isolated":
@@ -300,7 +300,7 @@ ExecStart="{sys.executable}" -m unifasty.worker {args} --index %i
             check_observation(client, gateway.stderr, pipe_capacity, seen)
             check_dependency(client, dependency, seen, latest_status, audit)
             old = pid(0)
-            ctl("kill", "--signal=SIGKILL", units[0])
+            ctl("kill", "--kill-whom=main", "--signal=SIGKILL", units[0])
             wait(lambda: pid(0) not in (0, old), "worker replaced")
             new = pid(0)
             wait(lambda: get().json() == new, "replacement routable")

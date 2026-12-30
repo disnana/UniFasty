@@ -20,6 +20,7 @@ from uvicorn.importer import import_from_string
 
 from .adapter import SHUTDOWN_TIMEOUT, WorkerAdapter, WorkerIdentity
 from .config import load_config
+from .db import DBRegistry
 
 PINNED = {"uvicorn": "0.47.0", "h11": "0.16.0", "websockets": "15.0.1"}
 GRACEFUL_SHUTDOWN = 30
@@ -29,6 +30,12 @@ def _identity_component(value: str) -> str:
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", value):
         raise argparse.ArgumentTypeError("expected 1–64 ASCII identity characters")
     return value
+
+
+def _revision(value: str) -> int:
+    if not re.fullmatch(r"[0-9]{1,16}", value) or int(value) > 9007199254740991:
+        raise argparse.ArgumentTypeError("expected an unsigned 53-bit revision")
+    return int(value)
 
 
 @contextmanager
@@ -75,11 +82,32 @@ class _WorkerServer(Server):
             await super().shutdown(sockets)
 
 
-def _serve(config: dict, identity: WorkerIdentity, listener: socket.socket) -> int:
-    app = import_from_string(config["app"])
-    if not callable(app):
-        raise TypeError("the ASGI application must be callable")
-    adapter = WorkerAdapter(app, identity, config)
+def _serve(
+    config: dict, identity: WorkerIdentity, listener: socket.socket, *,
+    config_revision: int = 1, release_root: Path | None = None,
+) -> int:
+    def import_app():
+        app = import_from_string(config["app"])
+        if not callable(app):
+            raise TypeError("the ASGI application must be callable")
+        return app
+
+    credential_directory = os.environ.get("CREDENTIALS_DIRECTORY")
+    databases = DBRegistry(
+        config, credentials_dir=Path(credential_directory) if credential_directory else None,
+        release_root=release_root, config_revision=config_revision,
+    )
+    if databases:
+        loaded_app = None
+
+        async def app(scope, receive, send):
+            nonlocal loaded_app
+            if loaded_app is None:
+                loaded_app = import_app()
+            await loaded_app(scope, receive, send)
+    else:
+        app = import_app()
+    adapter = WorkerAdapter(app, identity, config, databases)
     limits = config["limits"]
     uvicorn_config = Config(
         adapter,
@@ -110,6 +138,7 @@ def _serve(config: dict, identity: WorkerIdentity, listener: socket.socket) -> i
     try:
         server.run(sockets=[listener])
     finally:
+        databases.request_close()
         error_logger.removeFilter(log_filter)
     return int(not server.started or server.lifespan.should_exit)
 
@@ -123,11 +152,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--index", type=int)
     parser.add_argument("--public-key", type=Path)
     parser.add_argument("--signature", type=Path)
-    parser.add_argument("--release-id", type=_identity_component, default="p1")
+    parser.add_argument("--release-id", type=_identity_component)
     parser.add_argument("--generation-id", type=_identity_component, default="fixed")
     parser.add_argument("--worker-id", type=_identity_component, default="worker-1")
     parser.add_argument("--slot-id", type=_identity_component, default="slot-1")
     parser.add_argument("--start-id", type=_identity_component, default=uuid4().hex)
+    parser.add_argument("--config-revision", type=_revision)
+    parser.add_argument("--release-root", type=Path)
     args = parser.parse_args(argv)
     if sys.platform != "linux" or os.geteuid() == 0 or os.geteuid() != os.getuid():
         parser.error("the P1 worker requires Linux and an unprivileged UID")
@@ -135,7 +166,7 @@ def main(argv: list[str] | None = None) -> int:
         if any(version(name) != expected for name, expected in PINNED.items()):
             parser.error("the P1 worker requires the pinned dependencies")
         if args.pool_root is None:
-            if any(x is not None for x in (args.public_key, args.signature, args.index)):
+            if any(x is not None for x in (args.public_key, args.signature, args.index, args.release_root)):
                 parser.error("managed options require --pool-root")
             config = load_config(args.config)
         else:
@@ -165,14 +196,18 @@ def main(argv: list[str] | None = None) -> int:
             args.start_id = start
             args.worker_id = f"worker-{args.index}"
             args.slot_id = f"slot-{args.index}"
-            args.release_id = "p2"
     except (OSError, ValueError) as error:
         print(f"worker configuration failed ({type(error).__name__})", file=sys.stderr)
         return 2
-    identity = WorkerIdentity(args.release_id, args.generation_id, args.worker_id, args.slot_id, args.start_id)
+    release_id = args.release_id or ("p1" if args.pool_root is None else "p2")
+    identity = WorkerIdentity(release_id, args.generation_id, args.worker_id, args.slot_id, args.start_id)
     try:
         with _private_listener(args.uds) as listener:
-            return _serve(config, identity, listener)
+            return _serve(
+                config, identity, listener,
+                config_revision=config["schema_version"] if args.config_revision is None else args.config_revision,
+                release_root=args.release_root,
+            )
     except Exception:
         print("worker startup or shutdown failed", file=sys.stderr)
         return 1

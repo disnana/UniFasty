@@ -78,6 +78,39 @@ class Rule:
 
 
 @dataclass(frozen=True, slots=True)
+class PostgreSQL:
+    name: str
+    upstream_ref: str
+    env: str
+    mode: Literal["session", "direct", "transaction"] = "session"
+    max_connections: int = 4
+    acquire_timeout_ms: int = 2000
+    statement_timeout_ms: int = 5000
+
+
+@dataclass(frozen=True, slots=True)
+class SQLite:
+    name: str
+    path: str
+    max_connections: int = 4
+    busy_timeout_ms: int = 100
+
+
+@dataclass(frozen=True, slots=True)
+class ScyllaDB:
+    name: str
+    contact_points: tuple[str, ...]
+    local_dc: str
+    keyspace: str
+    credentials_ref: str
+    max_pending: int = 32
+    request_timeout_ms: int = 2000
+
+
+_DATABASE_TYPES = {PostgreSQL: "postgresql", SQLite: "sqlite", ScyllaDB: "scylladb"}
+
+
+@dataclass(frozen=True, slots=True)
 class Runtime:
     app: str
     workers: int = 1
@@ -89,6 +122,7 @@ class Runtime:
     required_capabilities: tuple[Capability, ...] = ()
     rates: tuple[Rate, ...] = ()
     rules: tuple[Rule, ...] = ()
+    databases: tuple[PostgreSQL | SQLite | ScyllaDB, ...] = ()
 
 
 @lru_cache(maxsize=1)
@@ -150,6 +184,25 @@ def _validate_managed_policies(data: dict[str, Any], route_ids: set[str]) -> Non
         rate_sets.add(keys)
 
 
+def _validate_databases(databases: dict[str, Any]) -> None:
+    if sum(map(len, databases.values())) > 64:
+        raise ConfigPolicyError("databases はプローブの上限である 64 接続名以下にしてください")
+    names = set()
+    for kind, items in databases.items():
+        for index, item in enumerate(items):
+            if item["name"] in names:
+                raise ConfigError(f"databases.{kind}[{index}].name が重複しています")
+            names.add(item["name"])
+
+    variables = set()
+    for index, item in enumerate(databases.get("postgresql", ())):
+        if item["env"] in variables:
+            raise ConfigError(f"databases.postgresql[{index}].env が重複しています")
+        variables.add(item["env"])
+        if item["mode"] == "transaction":
+            raise ConfigPolicyError(f"databases.postgresql[{index}].mode の transaction は P6 の対象です")
+
+
 def _validate_policy(data: dict[str, Any], *, managed: bool) -> None:
     if not is_reference(data["app"]):
         raise ConfigError("app は module:attribute 形式で指定してください")
@@ -159,7 +212,7 @@ def _validate_policy(data: dict[str, Any], *, managed: bool) -> None:
         raise ConfigPolicyError("workers は P1 では 1 を指定してください")
     if managed and data["workers"] > 16:
         raise ConfigPolicyError("workers は P2 では 16 以下を指定してください")
-    unsupported = ("databases",) if managed else ("rates", "rules", "databases")
+    unsupported = () if managed else ("rates", "rules", "databases")
     for name in unsupported:
         if data.get(name):
             raise ConfigPolicyError(f"{name} は現在の運用モードでは空にしてください")
@@ -195,6 +248,7 @@ def _validate_policy(data: dict[str, Any], *, managed: bool) -> None:
         prefixes.add(route["prefix"])
     if managed:
         _validate_managed_policies(data, ids)
+        _validate_databases(data.get("databases", {}))
 
     limits = data["limits"]
     active = limits["in_flight_per_worker"] + limits["long_lived_per_worker"]
@@ -255,6 +309,20 @@ def compile_config(config: Runtime, *, managed: bool = False) -> dict[str, Any]:
             raise ConfigError(f"rules[{index}] には methods が tuple の Rule を指定してください")
         rules.append({"id": rule.id, "route": rule.route, "methods": list(rule.methods), "action": rule.action})
 
+    if type(config.databases) is not tuple or len(config.databases) > 64:
+        raise ConfigError("databases には 64 件以下の tuple を指定してください")
+    databases: dict[str, list[dict[str, Any]]] = {}
+    for index, config_db in enumerate(config.databases):
+        kind = _DATABASE_TYPES.get(type(config_db))
+        if kind is None:
+            raise ConfigError(f"databases[{index}] には DB 設定型を指定してください")
+        item = {entry.name: getattr(config_db, entry.name) for entry in fields(config_db)}
+        if type(config_db) is ScyllaDB:
+            if type(config_db.contact_points) is not tuple:
+                raise ConfigError(f"databases[{index}].contact_points には tuple を指定してください")
+            item["contact_points"] = list(config_db.contact_points)
+        databases.setdefault(kind, []).append(item)
+
     data = {
         "schema_version": 1,
         "app": config.app,
@@ -270,6 +338,8 @@ def compile_config(config: Runtime, *, managed: bool = False) -> dict[str, Any]:
     }
     if config.tls is not None:
         data["tls"] = {"certificate_ref": config.tls.certificate_ref, "key_ref": config.tls.key_ref}
+    if databases:
+        data["databases"] = databases
     _validate(data, managed=managed)
 
     inferred = {"http1"}
