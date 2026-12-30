@@ -4,6 +4,7 @@ mod observe;
 mod policy;
 mod pool;
 mod proxy;
+mod rollout;
 mod rules;
 mod signed;
 mod transport;
@@ -58,12 +59,25 @@ async fn run() -> Result<(), &'static str> {
     let local = listener
         .local_addr()
         .map_err(|_| "listener_address_failed")?;
+    let pool_count = 1 + usize::from(config.rollout_root.is_some());
     let total =
-        (config.normal + config.long_lived + config.queue) * config.worker_count + PREHEADER_SLOTS;
+        (config.normal + config.long_lived + config.queue) * config.worker_count * pool_count
+            + PREHEADER_SLOTS;
     let sockets = Arc::new(Semaphore::new(total));
     let handshakes = Arc::new(Semaphore::new(TLS_HANDSHAKES));
     let rules = rules::Rules::new(&config.value)?;
-    let proxy = Arc::new(Proxy::new(config, Observe::new(), rules));
+    let observe = Observe::new();
+    let (control, rollout) = match &config.rollout_root {
+        Some(root) => {
+            let (control, rollout) = rollout::Control::new(root, config.worker_count)?;
+            (
+                Some(tokio::spawn(control.run(observe.clone()))),
+                Some(rollout),
+            )
+        }
+        None => (None, None),
+    };
+    let proxy = Arc::new(Proxy::new(config, observe, rules, rollout));
     let mut active = JoinSet::new();
 
     proxy.observe.event("listener_ready", 0);
@@ -103,6 +117,10 @@ async fn run() -> Result<(), &'static str> {
     };
 
     drop(listener);
+    if let Some(control) = control {
+        control.abort();
+        let _ = control.await;
+    }
     proxy.observe.event("listener_draining", 0);
     let drained = timeout(SHUTDOWN_TIMEOUT, async {
         while let Some(result) = active.join_next().await {

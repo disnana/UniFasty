@@ -134,6 +134,24 @@ impl Drop for Lease {
 }
 
 impl Pool {
+    pub fn any_ready(&self) -> bool {
+        self.state
+            .lock()
+            .unwrap()
+            .slots
+            .iter()
+            .any(|slot| slot.health.ready)
+    }
+
+    pub fn all_ready(&self) -> bool {
+        self.state
+            .lock()
+            .unwrap()
+            .slots
+            .iter()
+            .all(|slot| slot.health.ready)
+    }
+
     pub fn new(root: PathBuf, count: usize) -> Arc<Self> {
         let schema = parse_json(include_bytes!("../../contracts/probe.schema.json")).unwrap();
         let contract = Arc::new(Contract::compile(&schema).unwrap());

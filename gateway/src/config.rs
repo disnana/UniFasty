@@ -20,6 +20,7 @@ pub struct Config {
     pub address: SocketAddr,
     pub socket: PathBuf,
     pub pool_root: Option<PathBuf>,
+    pub rollout_root: Option<PathBuf>,
     pub worker_count: usize,
     pub tls: Option<TlsAcceptor>,
     pub normal: usize,
@@ -33,6 +34,7 @@ pub struct Config {
 impl Config {
     pub fn load() -> Result<Self, &'static str> {
         let mut args = std::env::args_os().skip(1);
+        let mut rollout_root = None;
         let (mut pool_root, mut public_key, mut signature) = (None, None, None);
         let (mut config, mut socket, mut certificate, mut key) = (None, None, None, None);
         while let Some(flag) = args.next() {
@@ -40,6 +42,7 @@ impl Config {
                 Some("--config") => &mut config,
                 Some("--uds") => &mut socket,
                 Some("--pool-root") => &mut pool_root,
+                Some("--rollout-root") => &mut rollout_root,
                 Some("--public-key") => &mut public_key,
                 Some("--signature") => &mut signature,
                 Some("--cert") => &mut certificate,
@@ -52,6 +55,12 @@ impl Config {
             *destination = Some(PathBuf::from(args.next().ok_or("invalid_arguments")?));
         }
         let source = config.ok_or("invalid_arguments")?;
+        if rollout_root.is_some() {
+            if pool_root.is_some() {
+                return Err("ambiguous_pool");
+            }
+            pool_root.clone_from(&rollout_root);
+        }
         let managed = pool_root.is_some();
         if managed == socket.is_some() {
             return Err("choose_socket_or_pool");
@@ -92,7 +101,7 @@ impl Config {
                     || ["rates", "rules"]
                         .iter()
                         .any(|key| !value[key].as_array().unwrap().is_empty())))
-            || value["databases"]
+            || !managed && value["databases"]
                 .as_object()
                 .is_some_and(|db| !db.is_empty())
             || value["audit"]["required"].as_bool() == Some(true)
@@ -111,6 +120,7 @@ impl Config {
             match capability {
                 "http1" | "sse" | "websocket" => {}
                 "tls" if tls_enabled => {}
+                "managed_postgresql" | "managed_sqlite" | "managed_scylladb" if managed => {}
                 "basic_waf" | "ip_rate_limit" | "route_rate_limit" | "systemd_workers"
                     if managed => {}
                 _ => return Err("unsupported_capability"),
@@ -149,9 +159,10 @@ impl Config {
         let queue_timeout = Duration::from_millis(limits["queue_timeout_ms"].as_u64().unwrap());
         let body_limit = limits["body_bytes"].as_u64().unwrap();
         let stream_buffer = limits["stream_buffer_bytes"].as_u64().unwrap() as usize;
+        let total_workers = worker_count * if rollout_root.is_some() { 2 } else { 1 };
         if stream_buffer < 1024
-            || worker_count * (normal + long_lived + queue) > SLOT_LIMIT
-            || 2_u64 * worker_count as u64 * (normal + long_lived) as u64 * stream_buffer as u64
+            || total_workers * (normal + long_lived + queue) > SLOT_LIMIT
+            || 2_u64 * total_workers as u64 * (normal + long_lived) as u64 * stream_buffer as u64
                 > STREAM_MEMORY_LIMIT as u64
         {
             return Err("resource_budget_exceeded");
@@ -163,6 +174,7 @@ impl Config {
             _ => return Err("tls_arguments_mismatch"),
         };
         Ok(Self {
+            rollout_root,
             pool_root,
             worker_count,
             value,

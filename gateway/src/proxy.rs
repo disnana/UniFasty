@@ -27,6 +27,7 @@ use crate::config::Config;
 use crate::observe::Observe;
 use crate::policy::{self, HEAD_LIMIT, HEADER_COUNT};
 use crate::pool::{AcquireError, Lease, Pool};
+use crate::rollout::{GenerationLease, Rollout};
 use crate::rules::Rules;
 use crate::transport::{Progress, Transport, idle_tunnel};
 
@@ -51,30 +52,49 @@ pub struct Proxy {
     pub observe: Observe,
     pub rules: Rules,
     pool: Option<Arc<Pool>>,
+    rollout: Option<Arc<Rollout>>,
     normal: Arc<Semaphore>,
     long_lived: Arc<Semaphore>,
     queue: Arc<Semaphore>,
 }
 
 enum Reservation {
-    Fixed { _permit: OwnedSemaphorePermit },
-    Pooled(Lease),
+    Fixed {
+        _permit: OwnedSemaphorePermit,
+    },
+    Pooled {
+        lease: Lease,
+        _generation: Option<GenerationLease>,
+    },
 }
 
 impl Proxy {
-    pub fn new(config: Config, observe: Observe, rules: Rules) -> Self {
-        let pool = config
-            .pool_root
-            .clone()
-            .map(|root| Pool::new(root, config.worker_count));
+    pub fn new(
+        config: Config,
+        observe: Observe,
+        rules: Rules,
+        rollout: Option<Arc<Rollout>>,
+    ) -> Self {
+        let pool = if rollout.is_some() {
+            None
+        } else {
+            config
+                .pool_root
+                .clone()
+                .map(|root| Pool::new(root, config.worker_count))
+        };
+        let pool_count = 1 + usize::from(rollout.is_some());
         Self {
             normal: Arc::new(Semaphore::new(config.normal)),
             long_lived: Arc::new(Semaphore::new(config.long_lived)),
-            queue: Arc::new(Semaphore::new(config.queue * config.worker_count)),
+            queue: Arc::new(Semaphore::new(
+                config.queue * config.worker_count * pool_count,
+            )),
             config,
             observe,
             rules,
             pool,
+            rollout,
         }
     }
 
@@ -108,7 +128,14 @@ impl Proxy {
     }
 
     async fn acquire(&self, dedicated: bool) -> Result<Reservation, AcquireError> {
-        if let Some(pool) = &self.pool {
+        let (pool, generation) = match &self.rollout {
+            Some(rollout) => {
+                let (pool, generation) = rollout.select()?;
+                (Some(pool), Some(generation))
+            }
+            None => (self.pool.as_ref(), None),
+        };
+        if let Some(pool) = pool {
             let limit = if dedicated {
                 self.config.long_lived
             } else {
@@ -117,7 +144,10 @@ impl Proxy {
             return pool
                 .acquire(dedicated, limit, &self.queue, self.config.queue_timeout)
                 .await
-                .map(Reservation::Pooled);
+                .map(|lease| Reservation::Pooled {
+                    lease,
+                    _generation: generation,
+                });
         }
         self.acquire_fixed(dedicated)
             .await
@@ -182,13 +212,13 @@ impl Proxy {
         insert_metadata(&mut parts.headers, &metadata);
 
         let target = match &permit {
-            Reservation::Pooled(lease) => lease.socket(),
+            Reservation::Pooled { lease, .. } => lease.socket(),
             Reservation::Fixed { .. } => &self.config.socket,
         };
         let socket = match timeout(UPSTREAM_CONNECT, UnixStream::connect(target)).await {
             Ok(Ok(socket)) => socket,
             _ => {
-                if let Reservation::Pooled(lease) = &permit {
+                if let Reservation::Pooled { lease, .. } = &permit {
                     lease.connect_failed();
                 }
                 return self.reject("worker_unavailable", StatusCode::SERVICE_UNAVAILABLE);
@@ -257,7 +287,7 @@ impl Proxy {
 
         if !dedicated && is_sse(response.headers()) {
             let promoted = match &mut permit {
-                Reservation::Pooled(lease) => lease.promote(self.config.long_lived),
+                Reservation::Pooled { lease, .. } => lease.promote(self.config.long_lived),
                 Reservation::Fixed { _permit } => self
                     .long_lived
                     .clone()
