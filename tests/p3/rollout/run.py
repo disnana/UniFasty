@@ -31,14 +31,23 @@ ROOT = Path(__file__).resolve().parents[3]
 APP = """
 import asyncio
 import idna
+import os
+from pathlib import Path
 from contextlib import closing
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 app = FastAPI()
 version = ("CODE", idna.__version__)
 
 @app.get("/")
-async def echo(i: int, delay: float=0):
-    await asyncio.sleep(delay)
+async def echo(i: int, hold: bool=False):
+    if hold:
+        gate = Path(os.environ["UF_TEST_GATE"])
+        (gate / "entered").touch()
+        async with asyncio.timeout(8):
+            while not (gate / "resume").exists():
+                await asyncio.sleep(.01)
+    else:
+        await asyncio.sleep(0)
     return [i, *version]
 
 @app.post("/mark")
@@ -263,7 +272,8 @@ async def exercise(root, gateway, mode, full, stack, faults=False):
         release = root / slot / "release"
         common = ["--config", release / "config.json", "--public-key", pub,
                   "--signature", release / "config.sig"]
-        env = dict(os.environ, PYTHONPATH=f"{ROOT}/python:{release}/app", PYTHONNOUSERSITE="1")
+        env = dict(os.environ, PYTHONPATH=f"{ROOT}/python:{release}/app", PYTHONNOUSERSITE="1",
+                   UF_TEST_GATE=str(root))
         launch = [release / "venv/bin/python", "-B", "-m", "unifasty.worker",
             *common, "--pool-root", root / slot, "--index", "0", "--generation-id", slot,
             "--release-id", slot, "--release-root", release, "--config-revision", "1"]
@@ -305,12 +315,12 @@ async def exercise(root, gateway, mode, full, stack, faults=False):
 
         await marks("a")
 
-        async def sample(delay=0):
+        async def sample(hold=False):
             nonlocal index
             index += 1
             expected = index
             start = time.monotonic()
-            response = await client.get("/", params={"i": expected, "delay": delay})
+            response = await client.get("/", params={"i": expected, "hold": hold})
             duration = (time.monotonic() - start) * 1000
             data = response.raise_for_status().json()
             assert data[0] == expected and data[1:] in versions.values()
@@ -384,13 +394,18 @@ async def exercise(root, gateway, mode, full, stack, faults=False):
         else:
             raise AssertionError("revoked fallback")
         policy("b")
-        pending = asyncio.create_task(sample(.7))
-        await asyncio.sleep(.15)
+        pending = asyncio.create_task(sample(hold=True))
+        async with asyncio.timeout(2):
+            while not (root / "entered").exists():
+                await asyncio.sleep(.01)
         assert ctrl.inspect()["active_b"] >= 1
         rollback(ctrl, pub, 3, "a")
         policy()
         assert (await sample())[0] == "a"
         await marks("aba")
+        assert not pending.done() and ctrl.inspect()["active_b"] >= 1
+        assert not ctrl.drained("b", 1)
+        (root / "resume").touch()
         assert (await pending)[0] == "b"
         assert ctrl.drained("b", 1)
         # Deliberately withdraw the candidate after a new canary starts.
