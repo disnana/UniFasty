@@ -1,0 +1,116 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "リリース宣言",
+  "description": "不変なリリース成果物を参照する。署名、実際の利用可能機能、DB の互換範囲は適用時に照合する。",
+  "type": "object",
+  "properties": {
+    "schema_version": {"type": "integer", "minimum": 1, "maximum": 1},
+    "release_id": {"type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$"},
+    "python_version": {"type": "string", "minLength": 1, "maxLength": 32, "pattern": "^[0-9]+[.][0-9]+[.][0-9]+$"},
+    "python_abi": {"type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$"},
+    "artifacts": {
+      "type": "object",
+      "properties": {
+        "app_digest": {"type": "string", "minLength": 64, "maxLength": 64, "pattern": "^[0-9a-f]{64}$"},
+        "lock_digest": {"type": "string", "minLength": 64, "maxLength": 64, "pattern": "^[0-9a-f]{64}$"},
+        "inventory_digest": {"type": "string", "minLength": 64, "maxLength": 64, "pattern": "^[0-9a-f]{64}$"},
+        "config_digest": {"type": "string", "minLength": 64, "maxLength": 64, "pattern": "^[0-9a-f]{64}$"},
+        "audit_digest": {"type": "string", "minLength": 64, "maxLength": 64, "pattern": "^[0-9a-f]{64}$"}
+      },
+      "required": ["app_digest", "lock_digest", "inventory_digest", "config_digest", "audit_digest"],
+      "additionalProperties": false
+    },
+    "signature": {
+      "type": "object",
+      "properties": {
+        "signing_key_ref": {"type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$"},
+        "signature_ref": {"type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$"}
+      },
+      "required": ["signing_key_ref", "signature_ref"],
+      "additionalProperties": false
+    },
+    "required_edge_capabilities": {
+      "type": "array",
+      "minItems": 0,
+      "maxItems": 32,
+      "items": {
+        "type": "string",
+        "enum": [
+          "http1",
+          "tls",
+          "sse",
+          "websocket",
+          "basic_waf",
+          "ip_rate_limit",
+          "route_rate_limit",
+          "ja4",
+          "body_waf",
+          "authenticated_rate_limit"
+        ]
+      }
+    },
+    "required_control_capabilities": {
+      "type": "array",
+      "minItems": 0,
+      "maxItems": 32,
+      "items": {
+        "type": "string",
+        "enum": [
+          "systemd_workers",
+          "generation_rollout",
+          "managed_postgresql",
+          "managed_sqlite",
+          "managed_scylladb",
+          "postgresql_transaction_pooling"
+        ]
+      }
+    },
+    "database_compatibility": {
+      "type": "array",
+      "minItems": 0,
+      "maxItems": 64,
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {"type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$"},
+          "kind": {
+            "type": "string",
+            "enum": ["postgresql", "sqlite", "scylladb"]
+          },
+          "read": {
+            "type": "object",
+            "properties": {
+              "min_revision": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+              "max_revision": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}
+            },
+            "required": ["min_revision", "max_revision"],
+            "additionalProperties": false
+          },
+          "write": {
+            "type": "object",
+            "properties": {
+              "min_revision": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+              "max_revision": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}
+            },
+            "required": ["min_revision", "max_revision"],
+            "additionalProperties": false
+          }
+        },
+        "required": ["name", "kind", "read", "write"],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": [
+    "schema_version",
+    "release_id",
+    "python_version",
+    "python_abi",
+    "artifacts",
+    "signature",
+    "required_edge_capabilities",
+    "required_control_capabilities",
+    "database_compatibility"
+  ],
+  "additionalProperties": false
+}

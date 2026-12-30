@@ -1,0 +1,7 @@
+fastapi==0.136.1
+starlette==0.47.3
+uvicorn==0.47.0
+h11==0.16.0
+jsonschema==4.24.0
+websockets==15.0.1
+httpx==0.28.1

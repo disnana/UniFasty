@@ -1,0 +1,245 @@
+{
+  "stage": "P1 exploratory",
+  "kernel": "6.6.87.2-microsoft-standard-WSL2",
+  "machine": "x86_64",
+  "cpu_affinity": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15,
+    16,
+    17,
+    18,
+    19,
+    20,
+    21,
+    22,
+    23
+  ],
+  "python": "3.12.3",
+  "packages": {
+    "fastapi": "0.136.1",
+    "starlette": "0.47.3",
+    "uvicorn": "0.47.0",
+    "h11": "0.16.0"
+  },
+  "nginx_version": "nginx version: nginx/1.24.0 (Ubuntu)",
+  "gateway_sha256": "92f60d5488dbb629a7d29657377b9953bea8bc2e978e79e014d5b01998dcb4c6",
+  "workload": {
+    "workers": 1,
+    "client_protocol": "HTTP/1.1",
+    "client_keep_alive": false,
+    "tls": false,
+    "clients": 8,
+    "requests_per_case": 3000,
+    "warmup_requests_per_case": 300,
+    "response_body_bytes": 1024,
+    "timeout_seconds_per_socket_operation": 2,
+    "rss_sample_seconds": 0.1
+  },
+  "results": [
+    {
+      "case": "U",
+      "commands": {
+        "uvicorn": [
+          "<isolated>/venv/bin/python",
+          "-m",
+          "uvicorn",
+          "p1_bench_app:app",
+          "--workers",
+          "1",
+          "--loop",
+          "asyncio",
+          "--http",
+          "h11",
+          "--lifespan",
+          "on",
+          "--no-access-log",
+          "--no-proxy-headers",
+          "--host",
+          "127.0.0.1",
+          "--port",
+          "52217"
+        ]
+      },
+      "listen": "127.0.0.1:52217",
+      "warmup_outcomes": {
+        "ok": 300
+      },
+      "elapsed_seconds": 1.4394296029986435,
+      "issued": 3000,
+      "success": 3000,
+      "failures_by_outcome": {},
+      "success_rps": 2084.158887485953,
+      "success_latency_ms": {
+        "p50": 3.721002000020235,
+        "p95": 5.532518998734304,
+        "p99": 6.335496000247076
+      },
+      "all_latency_ms": {
+        "p50": 3.721002000020235,
+        "p95": 5.532518998734304,
+        "p99": 6.335496000247076
+      },
+      "server_cpu_seconds": 1.21,
+      "server_cpu_seconds_per_1000_success": 0.4033333333333333,
+      "sampled_peak_server_rss_sum_kib": 42624,
+      "rss_sample_count": 15,
+      "resources": {
+        "uvicorn": {
+          "cpu_seconds": 1.21,
+          "sampled_peak_rss_kib": 42624
+        },
+        "client": {
+          "cpu_seconds": 2.26,
+          "sampled_peak_rss_kib": 40320
+        }
+      },
+      "sampling_errors": [],
+      "unexpected_exits": {}
+    },
+    {
+      "case": "N",
+      "commands": {
+        "uvicorn": [
+          "<isolated>/venv/bin/python",
+          "-m",
+          "uvicorn",
+          "p1_bench_app:app",
+          "--workers",
+          "1",
+          "--loop",
+          "asyncio",
+          "--http",
+          "h11",
+          "--lifespan",
+          "on",
+          "--no-access-log",
+          "--no-proxy-headers",
+          "--uds",
+          "/tmp/unifasty-p1-rt742eb_/worker.sock"
+        ],
+        "nginx": [
+          "<isolated>/tools/usr/sbin/nginx",
+          "-p",
+          "/tmp/unifasty-p1-rt742eb_/",
+          "-c",
+          "/tmp/unifasty-p1-rt742eb_/nginx.conf",
+          "-e",
+          "stderr"
+        ]
+      },
+      "listen": "127.0.0.1:44149",
+      "warmup_outcomes": {
+        "ok": 300
+      },
+      "elapsed_seconds": 1.4441657469997153,
+      "issued": 3000,
+      "success": 3000,
+      "failures_by_outcome": {},
+      "success_rps": 2077.3238849021054,
+      "success_latency_ms": {
+        "p50": 3.7394790015241597,
+        "p95": 5.5902510011947015,
+        "p99": 6.437812999138259
+      },
+      "all_latency_ms": {
+        "p50": 3.7394790015241597,
+        "p95": 5.5902510011947015,
+        "p99": 6.437812999138259
+      },
+      "server_cpu_seconds": 1.61,
+      "server_cpu_seconds_per_1000_success": 0.5366666666666666,
+      "sampled_peak_server_rss_sum_kib": 49536,
+      "rss_sample_count": 15,
+      "resources": {
+        "uvicorn": {
+          "cpu_seconds": 1.16,
+          "sampled_peak_rss_kib": 42624
+        },
+        "nginx": {
+          "cpu_seconds": 0.45,
+          "sampled_peak_rss_kib": 6912
+        },
+        "client": {
+          "cpu_seconds": 2.21,
+          "sampled_peak_rss_kib": 40320
+        }
+      },
+      "sampling_errors": [],
+      "unexpected_exits": {}
+    },
+    {
+      "case": "R",
+      "commands": {
+        "unifasty_worker": [
+          "<isolated>/venv/bin/python",
+          "-m",
+          "unifasty.worker",
+          "--config",
+          "/tmp/unifasty-p1-b079ewku/config.json",
+          "--uds",
+          "/tmp/unifasty-p1-b079ewku/worker.sock"
+        ],
+        "gateway": [
+          "<isolated>/build/target/release/unifasty-gateway",
+          "--config",
+          "/tmp/unifasty-p1-b079ewku/config.json",
+          "--uds",
+          "/tmp/unifasty-p1-b079ewku/worker.sock"
+        ]
+      },
+      "listen": "127.0.0.1:43125",
+      "warmup_outcomes": {
+        "ok": 300
+      },
+      "elapsed_seconds": 1.6203653650009073,
+      "issued": 3000,
+      "success": 3000,
+      "failures_by_outcome": {},
+      "success_rps": 1851.4342905609565,
+      "success_latency_ms": {
+        "p50": 4.179554998700041,
+        "p95": 6.312372999673244,
+        "p99": 7.192695000412641
+      },
+      "all_latency_ms": {
+        "p50": 4.179554998700041,
+        "p95": 6.312372999673244,
+        "p99": 7.192695000412641
+      },
+      "server_cpu_seconds": 1.98,
+      "server_cpu_seconds_per_1000_success": 0.66,
+      "sampled_peak_server_rss_sum_kib": 52472,
+      "rss_sample_count": 16,
+      "resources": {
+        "unifasty_worker": {
+          "cpu_seconds": 1.21,
+          "sampled_peak_rss_kib": 46972
+        },
+        "gateway": {
+          "cpu_seconds": 0.77,
+          "sampled_peak_rss_kib": 5500
+        },
+        "client": {
+          "cpu_seconds": 2.56,
+          "sampled_peak_rss_kib": 40320
+        }
+      },
+      "sampling_errors": [],
+      "unexpected_exits": {}
+    }
+  ]
+}

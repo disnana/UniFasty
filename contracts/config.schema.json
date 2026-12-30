@@ -1,0 +1,212 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "コンパイル済みの設定",
+  "description": "非特権で評価した宣言。DB は種別ごとに名前付きの設定を格納する。パス、経路・規則参照とホスト側の強制ポリシーは適用時に照合する。",
+  "type": "object",
+  "properties": {
+    "schema_version": {"type": "integer", "minimum": 1, "maximum": 1},
+    "app": {"type": "string", "minLength": 1, "maxLength": 256, "pattern": "^[A-Za-z_][A-Za-z0-9_.]*:[A-Za-z_][A-Za-z0-9_.]*$"},
+    "workers": {"type": "integer", "minimum": 1, "maximum": 128},
+    "listen": {"type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[0-9A-Fa-f:.\\[\\]]+:[0-9]{1,5}$"},
+    "hosts": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 64,
+      "items": {"type": "string", "minLength": 1, "maxLength": 253, "pattern": "^[A-Za-z0-9][A-Za-z0-9.-]*$"}
+    },
+    "tls": {
+      "type": "object",
+      "properties": {
+        "certificate_ref": {"type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$"},
+        "key_ref": {"type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$"}
+      },
+      "required": ["certificate_ref", "key_ref"],
+      "additionalProperties": false
+    },
+    "limits": {
+      "type": "object",
+      "properties": {
+        "body_bytes": {"type": "integer", "minimum": 1, "maximum": 1073741824},
+        "in_flight_per_worker": {"type": "integer", "minimum": 1, "maximum": 65536},
+        "long_lived_per_worker": {"type": "integer", "minimum": 1, "maximum": 65536},
+        "queue_per_worker": {"type": "integer", "minimum": 0, "maximum": 65536},
+        "queue_timeout_ms": {"type": "integer", "minimum": 1, "maximum": 86400000},
+        "stream_buffer_bytes": {"type": "integer", "minimum": 1, "maximum": 1048576}
+      },
+      "required": ["body_bytes", "in_flight_per_worker", "long_lived_per_worker", "queue_per_worker", "queue_timeout_ms", "stream_buffer_bytes"],
+      "additionalProperties": false
+    },
+    "routes": {
+      "type": "array",
+      "minItems": 0,
+      "maxItems": 128,
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {"type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$"},
+          "prefix": {"type": "string", "minLength": 1, "maxLength": 512, "pattern": "^/[!-~]*$"},
+          "mode": {
+            "type": "string",
+            "enum": ["http", "sse", "websocket"]
+          },
+          "idle_seconds": {"type": "integer", "minimum": 1, "maximum": 86400}
+        },
+        "required": ["id", "prefix", "mode"],
+        "additionalProperties": false
+      }
+    },
+    "rates": {
+      "type": "array",
+      "minItems": 0,
+      "maxItems": 128,
+      "items": {
+        "type": "object",
+        "properties": {
+          "keys": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 2,
+            "items": {
+              "type": "string",
+              "enum": ["global", "ip", "route"]
+            }
+          },
+          "per_second": {"type": "integer", "minimum": 1, "maximum": 1048576},
+          "burst": {"type": "integer", "minimum": 1, "maximum": 1048576}
+        },
+        "required": ["keys", "per_second", "burst"],
+        "additionalProperties": false
+      }
+    },
+    "rules": {
+      "type": "array",
+      "minItems": 0,
+      "maxItems": 128,
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {"type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$"},
+          "route": {"type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$"},
+          "methods": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 32,
+            "items": {"type": "string", "minLength": 1, "maxLength": 32, "pattern": "^[A-Z]+$"}
+          },
+          "action": {
+            "type": "string",
+            "enum": ["log", "deny"]
+          }
+        },
+        "required": ["id", "route", "methods", "action"],
+        "additionalProperties": false
+      }
+    },
+    "audit": {
+      "type": "object",
+      "properties": {
+        "required": {"type": "boolean"},
+        "fasty_safety_baseline": {"type": "string", "minLength": 1, "maxLength": 256, "pattern": "^[A-Za-z0-9_./-]+$"}
+      },
+      "required": ["required"],
+      "additionalProperties": false
+    },
+    "required_capabilities": {
+      "type": "array",
+      "minItems": 0,
+      "maxItems": 32,
+      "items": {
+        "type": "string",
+        "enum": [
+          "http1",
+          "tls",
+          "sse",
+          "websocket",
+          "basic_waf",
+          "ip_rate_limit",
+          "route_rate_limit",
+          "ja4",
+          "body_waf",
+          "authenticated_rate_limit",
+          "systemd_workers",
+          "generation_rollout",
+          "managed_postgresql",
+          "managed_sqlite",
+          "managed_scylladb",
+          "postgresql_transaction_pooling"
+        ]
+      }
+    },
+    "databases": {
+      "type": "object",
+      "properties": {
+        "postgresql": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 64,
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {"type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$"},
+              "upstream_ref": {"type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$"},
+              "env": {"type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[A-Z_][A-Z0-9_]*$"},
+              "mode": {
+                "type": "string",
+                "enum": ["session", "direct", "transaction"]
+              },
+              "max_connections": {"type": "integer", "minimum": 1, "maximum": 65536},
+              "acquire_timeout_ms": {"type": "integer", "minimum": 1, "maximum": 86400000},
+              "statement_timeout_ms": {"type": "integer", "minimum": 1, "maximum": 86400000}
+            },
+            "required": ["name", "upstream_ref", "env", "mode", "max_connections", "acquire_timeout_ms", "statement_timeout_ms"],
+            "additionalProperties": false
+          }
+        },
+        "sqlite": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 64,
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {"type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$"},
+              "path": {"type": "string", "minLength": 1, "maxLength": 512, "pattern": "^/[ -~]+$"},
+              "max_connections": {"type": "integer", "minimum": 1, "maximum": 65536},
+              "busy_timeout_ms": {"type": "integer", "minimum": 1, "maximum": 86400000}
+            },
+            "required": ["name", "path", "max_connections", "busy_timeout_ms"],
+            "additionalProperties": false
+          }
+        },
+        "scylladb": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 64,
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {"type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$"},
+              "contact_points": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 32,
+                "items": {"type": "string", "minLength": 1, "maxLength": 253, "pattern": "^[A-Za-z0-9][A-Za-z0-9.-]*$"}
+              },
+              "local_dc": {"type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$"},
+              "keyspace": {"type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$"},
+              "credentials_ref": {"type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$"},
+              "max_pending": {"type": "integer", "minimum": 1, "maximum": 65536},
+              "request_timeout_ms": {"type": "integer", "minimum": 1, "maximum": 86400000}
+            },
+            "required": ["name", "contact_points", "local_dc", "keyspace", "credentials_ref", "max_pending", "request_timeout_ms"],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    }
+  },
+  "required": ["schema_version", "app", "workers", "listen", "hosts", "limits", "routes", "rates", "rules", "audit", "required_capabilities"],
+  "additionalProperties": false
+}
