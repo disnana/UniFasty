@@ -43,3 +43,7 @@ python tests/p2/run.py "${CARGO_TARGET_DIR:-$PWD/gateway/target}/release/unifast
 制御は `bash control/scripts/manage ROOT COUNT unifasty-PREFIX` から起動します。専用ディレクトリの所有者と権限を確認して排他ロックを取得するため、直接 mix で管理スクリプトを起動しないでください。現段階の運用対象は試験用セッションのみです。
 
 [設計](docs/design/architecture.md)・[受入条件](docs/design/implementation-plan.md)・[P0 の結果](docs/validation/p0.md)・[P1 と P2 の結果](docs/validation/p1-p2.md)
+
+## P3 の開発状況
+
+単一ホストの A/B 経路、更新台帳、3 種の DB アダプター、依存監査の CI 向け部品を追加しました。署名済みの二世代を用意し、同じホストの測定プロセスから `python -m unifasty deploy` に完了要求の測定値を渡します。利用条件は [ADR-008](docs/adr/008-p3-local-rollout.md)、試験方法は [更新試験](tests/p3/rollout/README.md) を参照してください。現段階は隔離された試験環境が対象です。

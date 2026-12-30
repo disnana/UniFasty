@@ -65,3 +65,7 @@ stateDiagram-v2
 |Elixir・ERTS|新版を読み取り専用で事前検査。旧版の操作完了・接続解放・ロック解放後、新版が取得し再照合。失敗なら旧版を再起動|制御には短い空白。OTP の appup/relup は状態変換と逆変換を管理できる限定更新向け。VM 全交換の共通手段にしない|
 
 Rust 更新中は二入口の合計枠を事前配分し、ローカル制限の精度変化を記録。旧入口が退役するまで worker 更新を直列化する。制御プロトコルと台帳は N/N−1 の読み書き試験を通し、追加 → 利用 → 旧版撤去後に削除。将来 H2 を導入する場合は GOAWAY と新規 stream の競合試験を追加する。[OTP release handling](https://www.erlang.org/doc/system/release_handling.html)・[hyper 終了処理](https://hyper.rs/guides/1/server/graceful-shutdown/)・[RFC 9113 §6.8](https://www.rfc-editor.org/rfc/rfc9113.html#section-6.8)
+
+## P3 実装の範囲
+
+[ADR-008](../adr/008-p3-local-rollout.md) の Python Controller と SQLite 台帳は版付き経路の意図・ACK・再照合を扱い、Rust `--rollout-root` は A/B の入口配送を扱う。deploy は同一ホストの信頼済み測定プロセスから一つの経路群の基準値と完了要求を受けて自動判定する。入力切断時は現在の経路を保持する。自動停止・回収や再起動後の判定窓の復元は未実装。復旧時には inspect と recover で照合し、昇格途中なら適格性を確認した旧世代へ戻してから再評価する。

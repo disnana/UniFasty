@@ -52,3 +52,7 @@ flowchart LR
 ## 読み順
 
 [実行と IPC](runtime.md) → [信頼境界](security.md) → [更新手順](hot-upgrade.md) → [依存管理](dependency-management.md)・[DB](database.md) → [利用例](developer-experience.md) → [評価方法](benchmark.md) → [実装順と反証レビュー](implementation-plan.md)。選定を再検討する条件は [ADR 一覧](../adr/README.md) に記録した。
+
+## P3 の実装上の配置
+
+上図は目標構成。P3 の現行コードは [ADR-008](../adr/008-p3-local-rollout.md) のとおり、Python Controller と SQLite 台帳から Rust の二スロット入口へローカル UDS で経路を公開する。P2 の OTP/systemd 管理との統合、自動昇格に必要な測定入力は別途必要であり、図の全機能が実装済みであることを示さない。
