@@ -191,6 +191,7 @@ def rollback(control, public_key, expected, target):
     state = control.inspect()
     if state["revision"] == 0 or state["generation"] == target:
         raise ValueError("not a previous generation")
+    control.ledger.require_canary(expected, state["generation"])
     control.check_workers(target, ids[("a", "b").index(target)])
     return control.publish(expected, target, 100)
 

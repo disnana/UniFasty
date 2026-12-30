@@ -156,8 +156,11 @@ class LedgerTests(unittest.TestCase):
             ledger = Ledger(directory / "ledger.db")
             edge = Edge(directory / "edge.db")
             first = ledger.publish("deploy", 0, PAYLOAD, edge.apply, edge.inspect)
+            ledger.require_canary(1, "b")
             revert = {"revision": 2, "previous_digest": first["digest"], "generation": "a", "percent": 100}
             ledger.publish("rollback", 1, revert, edge.apply, edge.inspect)
+            with self.assertRaises(LedgerConflict):
+                ledger.require_canary(2, "a")
             self.assertEqual(ledger.publish("deploy", 0, PAYLOAD, edge.apply, edge.inspect), first)
             with self.assertRaises(LedgerConflict):
                 ledger.publish("deploy", 0, {**PAYLOAD, "percent": 25}, edge.apply, edge.inspect)
@@ -165,6 +168,21 @@ class LedgerTests(unittest.TestCase):
                 ledger.publish("stale", 0, PAYLOAD, edge.apply, edge.inspect)
             self.assertEqual(edge.inspect(), ack(revert))
             self.assertEqual(edge.count(), 2)
+
+    def test_rollback_requires_the_same_candidate_throughout_the_canary(self):
+        with TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            ledger = Ledger(directory / "ledger.db")
+            edge = Edge(directory / "edge.db")
+            for revision, weight in enumerate((5, 25, 100), start=1):
+                payload = dict(revision=revision, generation="b", percent=weight,
+                               previous_digest=edge.inspect()["digest"])
+                ledger.publish(f"step{revision}", revision - 1, payload, edge.apply, edge.inspect)
+                ledger.require_canary(revision, "b")
+                with self.assertRaises(LedgerConflict):
+                    ledger.require_canary(revision, "a")
+                with self.assertRaises(LedgerConflict):
+                    ledger.require_canary(revision - 1, "b")
 
     def test_corrupt_pending_intent_is_not_sent(self):
         with TemporaryDirectory() as temporary:

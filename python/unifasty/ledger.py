@@ -102,6 +102,28 @@ class Ledger:
                 self._block(db, observed, "inspect diverged from the committed snapshot")
             return observed
 
+    def require_canary(self, expected_revision: int, candidate: str) -> None:
+        """復帰操作そのものを再度巻き戻して昇格判定を飛ばすことを防ぐ。"""
+        with self._writer() as db:
+            if self._pending(db) is not None or self._latest(db)["revision"] != expected_revision:
+                raise LedgerConflict("reconcile before rollback")
+            rows = db.execute(
+                "SELECT * FROM operations ORDER BY revision DESC LIMIT 3"
+            ).fetchall()
+            if not rows:
+                raise LedgerConflict("no deployment to roll back")
+            latest = self._recorded_payload(rows[0])
+            chain = {5: (5,), 25: (25, 5), 100: (100, 25, 5)}.get(latest["percent"])
+            if not chain or len(rows) < len(chain):
+                raise LedgerConflict("no matching canary")
+            expected = self._ack(rows[0])
+            for row, weight in zip(rows, chain):
+                payload = self._recorded_payload(row)
+                if (self._ack(row) != expected or payload["generation"] != candidate
+                        or payload["percent"] != weight):
+                    raise LedgerConflict("no matching canary")
+                expected = self._previous(payload)
+
     @contextmanager
     def _writer(self) -> Iterator[sqlite3.Connection]:
         lock_path = self.path.with_name(f"{self.path.name}.lock")
