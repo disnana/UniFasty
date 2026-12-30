@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# Fixed launcher for the isolated, single-UID P2 profile.
+set -euo pipefail
+umask 077
+if [[ $# != 3 || $EUID == 0 || $1 != /* || -L $1 || ! -d $1 ||
+      $(stat -c '%u:%a' -- "$1") != "$EUID:700" ||
+      ! $2 =~ ^([1-9]|1[0-6])$ || ! $3 =~ ^unifasty-[A-Za-z0-9_-]{1,50}$ ]]; then
+    echo "Expected private absolute ROOT, COUNT (1..16), unifasty-PREFIX as non-root" >&2
+    exit 2
+fi
+cd "$(dirname "$0")/.."
+unset UF_SYSTEM
+exec flock -n -F "$1" mix run scripts/manage.exs "$@"

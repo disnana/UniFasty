@@ -32,4 +32,14 @@ trap 'kill -TERM "$worker" 2>/dev/null || true; wait "$worker" || true' EXIT
 
 別の端末から `curl http://127.0.0.1:8443/` で確認します。例はループバックの平文 HTTP です。入口を終了したら同じシェルで `exit` すると上記の終了処理が worker に SIGTERM を送ります。
 
-[設計](docs/design/architecture.md)・[受入条件](docs/design/implementation-plan.md)・[P0 の結果](docs/validation/p0.md)
+## 複数ワーカーの隔離試験
+
+専用の非特権 Linux ユーザーで systemd のユーザーセッションを起動した環境を使います。上記のビルド後、次のコマンドで一時的な 2 つの worker を起動し、異常終了と復旧を試験できます。対象の一時 unit に SIGKILL を送るため、稼働中の環境では実行しないでください。
+
+```bash
+python tests/p2/run.py "${CARGO_TARGET_DIR:-$PWD/gateway/target}/release/unifasty-gateway"
+```
+
+制御は `bash control/scripts/manage ROOT COUNT unifasty-PREFIX` から起動します。専用ディレクトリの所有者と権限を確認して排他ロックを取得するため、直接 mix で管理スクリプトを起動しないでください。現段階の運用対象は試験用セッションのみです。
+
+[設計](docs/design/architecture.md)・[受入条件](docs/design/implementation-plan.md)・[P0 の結果](docs/validation/p0.md)・[P1 と P2 の結果](docs/validation/p1-p2.md)
