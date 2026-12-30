@@ -206,7 +206,7 @@ def exercise_sync(connection, dsn, stats_dsn, observer):
     print(f"psycopg_auth_session_tls=pass worker_rejected=1 pool_timeout_ms={int(elapsed * 1000)}", flush=True)
 
 
-async def exercise_async(connection, bad_dsn):
+async def exercise_async(connection, dsn, bad_dsn, stats_dsn):
     try:
         invalid = await asyncpg.connect(bad_dsn, timeout=3)
     except (asyncpg.InvalidPasswordError, asyncpg.ProtocolViolationError) as error:
@@ -221,8 +221,58 @@ async def exercise_async(connection, bad_dsn):
         statement = await session.prepare("SELECT value FROM session_data WHERE value = $1")
         assert await statement.fetchval(42) == 42
         assert await session.fetchval("SHOW statement_timeout") == "2s"
+        with psycopg.connect(stats_dsn, autocommit=True, row_factory=dict_row) as stats:
+            def app_pool():
+                return [row for row in stats.execute("SHOW POOLS") if row["user"] == "lab"]
+
+            pools = app_pool()
+            assert len(pools) == 1 and pools[0]["sv_active"] == 1
+            began = monotonic()
+            waiting = await asyncpg.connect(dsn, timeout=3)
+            pending = asyncio.create_task(waiting.execute("SELECT 1", timeout=3))
+            try:
+                while not pending.done() and monotonic() - began < 0.8:
+                    if any(pool["cl_waiting"] == 1 for pool in app_pool()):
+                        break
+                    await asyncio.sleep(0.02)
+                else:
+                    raise AssertionError("PgBouncer did not report the queued asyncpg client")
+                try:
+                    await pending
+                    raise AssertionError("PgBouncer granted a second backend")
+                except asyncpg.ConnectionDoesNotExistError:
+                    assert waiting.is_closed()
+                except asyncpg.PostgresError as error:
+                    assert "query_wait_timeout" in str(error)
+                elapsed = monotonic() - began
+                assert 0.8 <= elapsed < 3, elapsed
+            finally:
+                pending.cancel()
+                await asyncio.gather(pending, return_exceptions=True)
+                await waiting.close(timeout=3)
     assert connection.status()["active"] == 0
-    print("asyncpg_auth_session_prepared=pass", flush=True)
+    print(f"asyncpg_auth_session_prepared=pass pool_timeout_ms={int(elapsed * 1000)}", flush=True)
+
+
+async def planned_async_switch(old, old_process, new, observer):
+    async with old.async_connect() as session:
+        old_pid = await session.fetchval("SELECT pg_backend_pid()")
+        await session.execute("CREATE TEMP TABLE switch_marker (value int)")
+        await session.execute("INSERT INTO switch_marker VALUES (7)")
+        old.close()
+        old_process.send_signal(signal.SIGTERM)
+        async with new.async_connect() as candidate:
+            assert await candidate.fetchval("SELECT pg_backend_pid()") != old_pid
+            assert await candidate.fetchval("SELECT to_regclass('switch_marker')") is None
+            assert await session.fetchval("SELECT value FROM switch_marker") == 7
+            assert not old.status()["retirable"]
+            assert old_process.poll() is None
+    assert old_process.wait(timeout=5) == 0
+    eventually(lambda: observer.execute(
+        "SELECT 1 FROM pg_stat_activity WHERE pid=%s", (old_pid,),
+    ).fetchone() is None)
+    assert old.status()["retirable"]
+    print("asyncpg_planned_separate_relay_switch=pass old_session_drained=1 old_backend_released=1", flush=True)
 
 
 def drop_commit_response(process, observer, pid, marker, pending_done):
@@ -326,7 +376,7 @@ def main():
         stack.callback(old.close)
         exercise_dsn_guards(old, dsn)
         exercise_sync(old, dsn, stats_dsn, observer)
-        asyncio.run(exercise_async(old, bad_dsn))
+        asyncio.run(exercise_async(old, dsn, bad_dsn, stats_dsn))
         with old.connect() as session:
             old_pid = session.execute("SELECT pg_backend_pid()").fetchone()[0]
             session.execute("CREATE TEMP TABLE switch_marker (value int)")
@@ -351,6 +401,10 @@ def main():
         eventually(old_backend_released)
         assert old.status()["retirable"]
         print("planned_separate_relay_switch=pass old_session_drained=1 old_backend_released=1", flush=True)
+        async_old_process, socket = stack.enter_context(relay(root, "asyncold", 56436, port, auth, cert))
+        async_old = adapter("asyncold", uri(socket, 56436, "lab", password, "asyncold"))
+        stack.callback(async_old.close)
+        asyncio.run(planned_async_switch(async_old, async_old_process, new, observer))
         fault_process, socket = stack.enter_context(relay(root, "fault", 56434, port, auth, cert))
         fault = adapter("fault", uri(socket, 56434, "lab", password, "fault"))
         stack.callback(fault.close)
