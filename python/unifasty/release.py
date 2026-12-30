@@ -268,6 +268,34 @@ def verify_release(directory: Path, public_key: Path, *, now: datetime | None = 
     return release
 
 
+def verify_running_environment(directory: Path, public_key: Path, release_id: str, config: bytes) -> None:
+    """worker 自身が起動した venv と署名済みの配布物一覧を照合する。"""
+    from importlib.metadata import distributions
+    import re
+
+    release = verify_release(directory, public_key)
+    if (release["release_id"] != release_id
+            or sha256(config).hexdigest() != release["artifacts"]["config_digest"]
+            or sys.prefix == sys.base_prefix
+            or Path(sys.prefix).resolve() != (directory / "venv").resolve(strict=True)):
+        raise ReleaseError("起動中の世代、設定または仮想環境が一致しません")
+
+    def normalized(name):
+        return re.sub(r"[-_.]+", "-", name).lower()
+
+    inventory = _json(_read(directory / "inventory.json", _METADATA_LIMIT))
+    expected = [(normalized(item["name"]), item["version"]) for item in inventory["packages"]]
+    if len({name for name, _ in expected}) != len(expected):
+        raise ReleaseError("配布物名が重複しています")
+    actual = []
+    for package in distributions():
+        if len(actual) >= 2048 or not package.name or not package.version:
+            raise ReleaseError("起動環境の配布物を確定できません")
+        actual.append((normalized(package.name), package.version))
+    if sorted(actual) != sorted(expected):
+        raise ReleaseError("起動環境と承認済みの棚卸しが一致しません")
+
+
 def validate_pair(
     old: dict,
     new: dict,

@@ -67,6 +67,19 @@ def sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def environment_digest(root):
+    digest = hashlib.sha256()
+    for item in sorted(root.rglob("*")):
+        digest.update(item.relative_to(root).as_posix().encode() + b"\0")
+        if item.is_symlink():
+            digest.update(b"L" + os.readlink(item).encode() + b"\0")
+        elif item.is_file():
+            digest.update(b"F" + bytes.fromhex(sha(item)))
+        else:
+            digest.update(b"D")
+    return digest.hexdigest()
+
+
 def write(path, value):
     path.write_text(json.dumps(value, sort_keys=True))
 
@@ -140,7 +153,7 @@ def thaw(root):
 
 async def interruptions(ctrl, entry, stack, pub, policy):
     """通常の無停止試験から分離し、制御と入口を実際に停止する。"""
-    base = [sys.executable, "-m", "unifasty.rollout"]
+    base = [sys.executable, "-m", "unifasty"]
     common = ["--root", ctrl.root, "--public-key", pub]
     assert json.loads(command(*base, "plan", *common)) == ["a", "b"]
     process = sp.Popen([*base, "deploy", *common, "--expect-revision", "0", "--generation", "b"],
@@ -244,15 +257,27 @@ async def exercise(root, gateway, mode, full, stack, faults=False):
     policy()
     assert plan(root, pub) == ["a", "b"]
     original = tree_digest(root / "a/release/app")
+    original_env = environment_digest(root / "a/release/venv")
     workers = {}
     for slot in "ba":
         release = root / slot / "release"
         common = ["--config", release / "config.json", "--public-key", pub,
                   "--signature", release / "config.sig"]
         env = dict(os.environ, PYTHONPATH=f"{ROOT}/python:{release}/app", PYTHONNOUSERSITE="1")
-        workers[slot] = sp.Popen([release / "venv/bin/python", "-B", "-m", "unifasty.worker",
+        launch = [release / "venv/bin/python", "-B", "-m", "unifasty.worker",
             *common, "--pool-root", root / slot, "--index", "0", "--generation-id", slot,
-            "--release-id", slot, "--release-root", release, "--config-revision", "1"], env=env)
+            "--release-id", slot, "--release-root", release, "--config-revision", "1"]
+        if faults and slot == "b":
+            # 異なる venv の取り違え、および棚卸しにない配布物の混入を起動前に拒否する。
+            unexpected = root / "extra" / "unexpected-1.0.dist-info"
+            unexpected.mkdir(parents=True)
+            (unexpected / "METADATA").write_text("Name: unexpected\nVersion: 1.0\n")
+            for executable, path in ((root / "a/release/venv/bin/python", env["PYTHONPATH"]),
+                                     (launch[0], f"{env['PYTHONPATH']}:{unexpected.parent}")):
+                refusal = sp.run([executable, *launch[1:]], timeout=15, stderr=sp.PIPE,
+                                 env=dict(env, PYTHONPATH=path))
+                assert refusal.returncode == 2 and b"ReleaseError" in refusal.stderr
+        workers[slot] = sp.Popen(launch, env=env)
         stack.callback(stop, workers[slot])
     entry = sp.Popen([gateway, *common, "--rollout-root", root], stderr=sp.DEVNULL)
     stack.callback(stop, entry)
@@ -268,7 +293,9 @@ async def exercise(root, gateway, mode, full, stack, faults=False):
         raise RuntimeError("not ready")
     print(mode, "both ready", flush=True)
     if faults:
-        return await interruptions(ctrl, entry, stack, pub, policy)
+        await interruptions(ctrl, entry, stack, pub, policy)
+        assert original_env == environment_digest(root / "a/release/venv")
+        return
     async with httpx.AsyncClient(base_url="http://" + address, trust_env=False, timeout=5,
                                  limits=httpx.Limits(max_connections=32, max_keepalive_connections=32)) as client:
         index = 0
@@ -381,6 +408,7 @@ async def exercise(root, gateway, mode, full, stack, faults=False):
         assert job.outcome == "rolled_back", job.outcome
         assert (await sample())[0] == "a"
         assert original == tree_digest(root / "a/release/app")
+        assert original_env == environment_digest(root / "a/release/venv")
         assert plan(root, pub) == ["a", "b"]
         print("PASS", mode, "full" if full else "smoke", index, "requests", ctrl.inspect(), flush=True)
 

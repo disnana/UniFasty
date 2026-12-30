@@ -126,7 +126,9 @@ def _serve(
         server_header=False,
         date_header=False,
         h11_max_incomplete_event_size=16 * 1024,
-        backlog=max(16, min(2048, limits["queue_per_worker"] + 1)),
+        # 入口の待機列は接続前に消費される。UDS には割当済みの同時要求と
+        # 監視・更新制御のプローブが一度に到着し得る。
+        backlog=min(2048, limits["in_flight_per_worker"] + limits["long_lived_per_worker"] + 8),
         limit_concurrency=limits["in_flight_per_worker"] + limits["long_lived_per_worker"] + 8,
         timeout_keep_alive=5,
         timeout_graceful_shutdown=GRACEFUL_SHUTDOWN,
@@ -181,6 +183,9 @@ def main(argv: list[str] | None = None) -> int:
             if len(data) > 1048576:
                 raise ValueError("oversize config")
             verify(data, args.public_key, args.signature)
+            if args.release_root is not None:
+                from .release import verify_running_environment
+                verify_running_environment(args.release_root, args.public_key, args.release_id, data)
             config = load_config_bytes(data, managed=True)
             if not 0 <= args.index < config["workers"]:
                 raise ValueError("invalid slot")
