@@ -1,6 +1,7 @@
 """Linux の実プロセスで Uvicorn 直結と P1 ゲートウェイ経由を比較する。"""
 
 import argparse
+import asyncio
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 import http.client
@@ -18,8 +19,8 @@ from time import monotonic, sleep
 from urllib.parse import urlsplit
 
 import httpx
+from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed
-from websockets.sync.client import connect
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -265,43 +266,46 @@ def check_disconnect(endpoint):
                    "HTTP クライアント切断後に ASGI http.disconnect を受信しなかった")
 
 
-def websocket_session(endpoint, *, server_closes):
+async def websocket_session(endpoint, *, server_closes):
     scheme = "wss" if endpoint.tls else "ws"
     kwargs = {"ssl": endpoint.tls} if endpoint.tls else {}
-    with connect(
+    async with connect(
         f"{scheme}://{endpoint.authority}/chat?tag=x%20y",
         subprotocols=["p1"], compression=None, proxy=None, open_timeout=TIMEOUT,
         close_timeout=TIMEOUT, **kwargs,
     ) as websocket:
         require(websocket.subprotocol == "p1", "サブプロトコルの選択")
-        scope = json.loads(websocket.recv(timeout=TIMEOUT))
+        scope = json.loads(await asyncio.wait_for(websocket.recv(), TIMEOUT))
         expected = {
             "type": "websocket", "http_version": "1.1", "scheme": scheme, "path": "/chat",
             "root_path": "", "raw_path": "/chat", "query": "tag=x%20y",
             "client": list(websocket.local_address), "server": list(websocket.remote_address),
         }
         require(scope == expected, f"WebSocket scope 差分 {scope!r} / 期待値 {expected!r}")
-        websocket.send("synthetic text")
-        require(websocket.recv(timeout=TIMEOUT) == "synthetic text", "WebSocket テキスト往復")
-        websocket.send(b"\x00\x01\xff")
-        require(websocket.recv(timeout=TIMEOUT) == b"\x00\x01\xff", "WebSocket バイナリ往復")
+        await asyncio.wait_for(websocket.send("synthetic text"), TIMEOUT)
+        require(await asyncio.wait_for(websocket.recv(), TIMEOUT) == "synthetic text", "WebSocket テキスト往復")
+        await asyncio.wait_for(websocket.send(b"\x00\x01\xff"), TIMEOUT)
+        require(await asyncio.wait_for(websocket.recv(), TIMEOUT) == b"\x00\x01\xff", "WebSocket バイナリ往復")
         if server_closes:
-            websocket.send("close")
+            await asyncio.wait_for(websocket.send("close"), TIMEOUT)
             try:
-                websocket.recv(timeout=TIMEOUT)
+                await asyncio.wait_for(websocket.recv(), TIMEOUT)
             except ConnectionClosed as exc:
                 require(exc.rcvd is not None and (exc.rcvd.code, exc.rcvd.reason) == (1000, "fixture done"),
                         f"WebSocket サーバー Close {exc.rcvd}")
             else:
                 raise AssertionError("WebSocket サーバー Close を受信しなかった")
         else:
-            websocket.close(code=1000, reason="fixture client done")
+            await websocket.close(code=1000, reason="fixture client done")
             require(websocket.close_code == 1000, f"WebSocket クライアント Close {websocket.close_code}")
 
 
 def check_websocket(endpoint):
-    websocket_session(endpoint, server_closes=True)
-    websocket_session(endpoint, server_closes=False)
+    async def sessions():
+        await websocket_session(endpoint, server_closes=True)
+        await websocket_session(endpoint, server_closes=False)
+
+    asyncio.run(sessions())
     with endpoint.client() as client:
         eventually(lambda: client.get("/observed").json()["ws_client_close"], TIMEOUT,
                    "WebSocket Close 1000 が ASGI websocket.disconnect に届かなかった")
