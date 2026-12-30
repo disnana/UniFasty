@@ -42,7 +42,7 @@ python tests/p2/run.py "${CARGO_TARGET_DIR:-$PWD/gateway/target}/release/unifast
 
 制御は `bash control/scripts/manage ROOT COUNT unifasty-PREFIX` から起動します。専用ディレクトリの所有者と権限を確認して排他ロックを取得するため、直接 mix で管理スクリプトを起動しないでください。現段階の運用対象は試験用セッションのみです。
 
-[設計](docs/design/architecture.md)・[受入条件](docs/design/implementation-plan.md)・[P0 の結果](docs/validation/p0.md)・[P1 と P2 の結果](docs/validation/p1-p2.md)
+[設計](docs/design/architecture.md)・[受入条件](docs/design/implementation-plan.md)・[P0 の結果](docs/validation/p0.md)・[P1 と P2 の結果](docs/validation/p1-p2.md)・[P3 の結果](docs/validation/p3.md)
 
 ## P3 の開発状況
 
